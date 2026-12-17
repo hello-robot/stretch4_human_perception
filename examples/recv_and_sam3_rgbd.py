@@ -17,8 +17,8 @@ try:
     from stretch4_emulated_rgbd.shared_utils import RGBDFrame, MultiRGBDFrame
     from stretch4_emulated_rgbd.api import visualize_rgbd_frame, ValidityMaskManager, unproject_points
     from stretch4_emulated_rgbd import rgbd_networking as gn
-except ImportError:
-    print("Error: stretch4_emulated_rgbd is not installed or not in python path.")
+except ImportError as e:
+    print(f"Error: stretch4_emulated_rgbd is not installed or not in python path. {e}")
     sys.exit(1)
 
 from stretch4_human_pose_estimation.sam3_body_segmentation import SAM3Pipeline, ContinuousSAM3VideoPipeline
@@ -364,7 +364,7 @@ def main():
     
     print("Initializing ReRun...")
     rr.init("Stretch SAM 3.1 Emulated RGBD Live", spawn=False)
-    rr.spawn(memory_limit="2GiB")
+    rr.spawn(memory_limit="6GB")
 
     camera_views = [
         rrb.Spatial2DView(name="Left Camera", origin="Cameras/left"),
@@ -391,8 +391,8 @@ def main():
 
     blueprint = rrb.Blueprint(
         view_layout,
-        rrb.BlueprintPanel(expanded=False),
-        rrb.TimePanel(play_state="following"),
+        rrb.BlueprintPanel(),
+        rrb.TimePanel(),
     )
     rr.send_blueprint(blueprint)
 

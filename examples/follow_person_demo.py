@@ -208,7 +208,7 @@ def main():
     
     print("Initializing ReRun...")
     rr.init("Stretch Follow Person Demo", spawn=False)
-    rr.spawn(memory_limit="2GiB")
+    rr.spawn(memory_limit="6GB")
 
     camera_views = [
         rrb.Spatial2DView(name="Left Camera", origin="Cameras/left"),
@@ -235,8 +235,8 @@ def main():
 
     blueprint = rrb.Blueprint(
         view_layout,
-        rrb.BlueprintPanel(expanded=False),
-        rrb.TimePanel(play_state="following"),
+        rrb.BlueprintPanel(),
+        rrb.TimePanel(),
     )
     rr.send_blueprint(blueprint)
 

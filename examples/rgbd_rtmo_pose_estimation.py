@@ -263,7 +263,7 @@ def main():
     # Initialize Rerun
     print("Initializing RGBD Streamer with Lidars...")
     rr.init("Stretch RGBD RTMO Minimal", spawn=False)
-    rr.spawn(memory_limit="2GiB")
+    rr.spawn(memory_limit="6GB")
 
     # Load the blueprint
     blueprint_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "new_rgbd_rtmo_pose_estimation.rbl")
@@ -282,7 +282,7 @@ def main():
                 ),
                 row_shares=[3, 1]
             ),
-            rrb.BlueprintPanel(expanded=True),
+            rrb.BlueprintPanel(),
         )
         rr.send_blueprint(blueprint)
 
