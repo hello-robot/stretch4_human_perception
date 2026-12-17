@@ -16,7 +16,16 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from stretch4_human_pose_estimation.sam3_body_segmentation import ContinuousSAM3VideoPipeline
 from shared_perception import SegmentedObjectTracker
 from shared_rgbd import visualize_rgbd
-from shared_robot_control import ROTATION_RAD_S, TRANSLATION_M_S, connect_to_robot, disconnect_from_robot
+from shared_robot_control import (
+    BaseSpeed,
+    LiftSpeed,
+    add_speed_arg,
+    connect_to_robot,
+    disconnect_from_robot,
+    get_base_speed,
+    get_lift_speed,
+    get_motion_profile_name,
+)
 from shared_robot_io import (
     SensorError,
     add_sensor_args,
@@ -47,16 +56,48 @@ def grasp_center_in_base(flying_gripper, joint_states):
     return grasp_center[:3, 3], grasp_center[:3, :3]
 
 class FistBumpFSM:
-    def __init__(self, robot, max_speed):
+    """
+    State machine that tracks a hand with the lift and base, then reaches out to fist-bump it.
+
+    Commands are computed as fractions between -1.0 and 1.0 and scaled by the selected motion profile: the lift's speed
+    for the lift and the gripper's reach, and the base's rotational speed for the base.
+
+    Attributes:
+        state: The current state of the demo.
+        robot: The RobotClient that the commands go to.
+        flying_gripper: The robot's FlyingGripper, which moves the grasp center in Cartesian space.
+        base_speed: The base's limits that a rotation command of 1.0 maps to.
+        lift_speed: The lift's limits that a lift or reach command of 1.0 maps to.
+        init_sent_at: When the INITIALIZE pose was last commanded, or None.
+        gripper_target: The last commanded gripper opening in percent, or None.
+        target_hand_id: The key of the tracked hand, or None.
+        retract_start_time: When the EXPLODE retraction started.
+        fist_bump_start_time: When the FIST_BUMP reach started.
+        last_dist_to_gripper: The hand's previous distance to the grasp center in meters, or None.
+        last_dist_time: When last_dist_to_gripper was measured, or None.
+        smoothed_approach_velocity: The hand's smoothed approach speed toward the gripper in m/s.
+        ema_hand_height: The hand's smoothed height in meters, the baseline for the raise gesture, or None.
+    """
+
+    def __init__(self, robot, base_speed: BaseSpeed, lift_speed: LiftSpeed):
+        """
+        Initialize the demo in the INITIALIZE state.
+
+        Args:
+            robot: A started and homed RobotClient.
+            base_speed: The base's limits that a rotation command of 1.0 maps to.
+            lift_speed: The lift's limits that a lift or reach command of 1.0 maps to.
+        """
         self.state = State.INITIALIZE
         self.robot = robot
         self.flying_gripper = robot.end_of_arm.gripper.flying_gripper
+        self.base_speed = base_speed
+        self.lift_speed = lift_speed
         self.init_sent_at = None
         self.gripper_target = None
         self.target_hand_id = None
         self.retract_start_time = 0.0
         self.fist_bump_start_time = 0.0
-        self.max_speed = max_speed
         
         # Approach velocity tracking
         self.last_dist_to_gripper = None
@@ -86,13 +127,41 @@ class FistBumpFSM:
         self.send_reach_command(*config.EXPLODE_VELOCITY_CMD)
         self.send_gripper_command(config.GRIPPER_OPEN_POS_PCT)
 
-    def send_reach_command(self, vx, vy, vz):
-        """Moves the gripper forward, left and up as seen from the gripper, but level with the floor. It keeps its
-        orientation, and the base only rotates."""
-        self.flying_gripper.set_velocity(np.array([vx, vy, vz]) * TRANSLATION_M_S, frame='level',
-                                               tool_frame=GRASP_CENTER, allow_base_translation=False)
+    def send_reach_command(self, vx: float, vy: float, vz: float) -> None:
+        """
+        Move the gripper forward, left and up as seen from the gripper, but level with the floor.
 
-    def update(self, hands_3d_info, grasp_center_pos, grasp_center_rot, joint_state):
+        The gripper keeps its orientation, and the base only rotates. A command of 1.0 moves the gripper at the lift's
+        speed under the selected motion profile.
+
+        Args:
+            vx: Forward command, as a fraction of the lift's speed.
+            vy: Leftward command, as a fraction of the lift's speed.
+            vz: Upward command, as a fraction of the lift's speed.
+
+        Returns:
+            None.
+        """
+        self.flying_gripper.set_velocity(np.array([vx, vy, vz]) * self.lift_speed.vel_m, frame='level',
+                                         tool_frame=GRASP_CENTER, allow_base_translation=False)
+
+    def update(self, hands_3d_info: dict[str, dict], grasp_center_pos: np.ndarray | None,
+               grasp_center_rot: np.ndarray | None, joint_state: dict | None) -> str | None:
+        """
+        Advance the state machine with the latest detections and queue the matching joint commands.
+
+        The caller must call robot.push_command() to send the commands.
+
+        Args:
+            hands_3d_info: Detected hands keyed by "<camera>_<id>", each with a 'median_3d' position in the base frame.
+            grasp_center_pos: The grasp center's position in the base frame, or None if the joint states are missing.
+            grasp_center_rot: The grasp center's rotation matrix in the base frame, whose columns are forward, left and
+                up as seen from the gripper, or None.
+            joint_state: The robot's joint states keyed by joint name, or None.
+
+        Returns:
+            The key of the tracked hand, or None when no hand is tracked.
+        """
         if self.state == State.INITIALIZE:
             if joint_state is None:
                 return None
@@ -217,12 +286,12 @@ class FistBumpFSM:
                 v_lift = kp_lift * error_z
                 v_theta = kp_base * error_y
                 
-                # Cap speeds for safety
-                v_lift = max(-self.max_speed, min(self.max_speed, v_lift))
-                v_theta = max(-self.max_speed, min(self.max_speed, v_theta))
+                # Cap the commands at the selected motion profile's speeds
+                v_lift = max(-1.0, min(1.0, v_lift))
+                v_theta = max(-1.0, min(1.0, v_theta))
                 
-                self.robot.lift.set_velocity(v_lift * TRANSLATION_M_S)
-                self.robot.base.set_velocity(0, 0, v_theta * ROTATION_RAD_S)
+                self.robot.lift.set_velocity(v_lift * self.lift_speed.vel_m, a_m=self.lift_speed.accel_m)
+                self.robot.base.set_velocity(0, 0, v_theta * self.base_speed.vel_w_r, a_r=self.base_speed.accel_w_r)
                 return self.target_hand_id
                 
         if self.state == State.FIST_BUMP:
@@ -265,10 +334,10 @@ class FistBumpFSM:
             vz = kp * error_proj[2]
             
             mag = np.linalg.norm([vx, vy, vz])
-            if mag > self.max_speed:
-                vx = (vx / mag) * self.max_speed
-                vy = (vy / mag) * self.max_speed
-                vz = (vz / mag) * self.max_speed
+            if mag > 1.0:
+                vx = vx / mag
+                vy = vy / mag
+                vz = vz / mag
                 
             self.send_reach_command(vx, vy, vz)
             return self.target_hand_id
@@ -287,12 +356,18 @@ class FistBumpFSM:
                 
         return self.target_hand_id
 
-def main():
+def main() -> None:
+    """
+    Parse the arguments, connect to the robot, and run the fist bump demo until interrupted.
+
+    Returns:
+        None.
+    """
     parser = argparse.ArgumentParser(description="Fist bump demo using SAM 3.1. This moves the robot!")
     add_sensor_args(parser)
     parser.add_argument('--disable-rate-print', action='store_true', help='Disable printing of the receiving rate.')
     parser.add_argument('--prompt', type=str, default=config.DEFAULT_PROMPT, help=f'Prompt for SAM 3.1 segmentation (default: {config.DEFAULT_PROMPT}).')
-    parser.add_argument('--speed', type=str, choices=list(config.SPEED_MAP.keys()), default='low', help='Speeds of the joints')
+    add_speed_arg(parser)
     args = parser.parse_args()
     
     print(f"Initializing SAM 3.1 Pipeline (Tracking: True, Prompt: {args.prompt})...")
@@ -310,10 +385,13 @@ def main():
         print("Error: the robot is not homed. Run stretch_robot_home on it first.")
         return
     flying_gripper = robot.end_of_arm.gripper.flying_gripper
-    flying_gripper.set_motion_profile('fast')  # The limits of the joints. --speed sets how fast the gripper goes.
-
-    # The max_speed represents the maximum multiple of shared_robot_control's TRANSLATION_M_S to move the gripper at
-    fsm = FistBumpFSM(robot, max_speed=config.SPEED_MAP[args.speed])
+    # The joints' limits follow --speed, so that they do not slow the reach below the lift's speed.
+    flying_gripper.set_motion_profile(get_motion_profile_name(args.speed))
+    base_speed = get_base_speed(args.speed)
+    lift_speed = get_lift_speed(args.speed)
+    print(f"Speed '{args.speed}': lift and reach up to {lift_speed.vel_m:.2f} m/s, "
+          f"base rotation up to {base_speed.vel_w_r:.2f} rad/s.")
+    fsm = FistBumpFSM(robot, base_speed, lift_speed)
     
     print("Initializing ReRun...")
     rr.init("Stretch Fist Bump Demo", spawn=False)

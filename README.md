@@ -190,16 +190,20 @@ Home the robot with `stretch_robot_home` before running an example.
 #### Follow a human around the room
 
 ```bash
-python3 examples/follow_person_demo.py --robot_ip ROBOT_IP
+python3 examples/follow_person_demo.py --robot_ip ROBOT_IP --speed slow
 ```
 
 The robot drives its omnibase toward whoever is closest when it first sees someone, and stops when it is near them. If it loses sight of that person, it stops, and then follows whoever is closest when it next sees someone.
 
+`--speed` picks one of the base's motion profiles from the robot's parameters: `slow` (the default), `medium`, `fast` or `max`. With the standard parameters, these move the base at up to 0.1, 0.3, 0.4 and 0.6 m/s.
+
 #### Give a human a fist bump
 
 ```bash
-python3 examples/fist_bump_demo.py --robot_ip ROBOT_IP
+python3 examples/fist_bump_demo.py --robot_ip ROBOT_IP --speed slow
 ```
+
+`--speed` takes the same motion profiles as the follow demo. The lift and the gripper's reach move at up to the lift's speed for that profile (0.15, 0.3, 0.4 and 0.5 m/s with the standard parameters), and the base turns at up to the base's rotational speed for it.
 
 The fist bump demonstration commands Stretch 4 to track a human's hand and to perform a "fist bump" motion when the user moves their hand upwards and towards the robot. In order to trigger the fist bump with the robot, the human must move their hand upwards and towards the robot. Detection of this gesture may not work consistently for different sized users; view the parameters beginning with `START_FIST_BUMP_` in `examples/fist_bump_demo_config.py` to adjust the detection thresholds.
 

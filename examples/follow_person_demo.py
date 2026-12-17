@@ -18,7 +18,13 @@ import follow_person_demo_config as config
 
 from shared_perception import SegmentedObjectTracker
 from shared_rgbd import visualize_rgbd
-from shared_robot_control import ROTATION_RAD_S, TRANSLATION_M_S, connect_to_robot, disconnect_from_robot
+from shared_robot_control import (
+    BaseSpeed,
+    add_speed_arg,
+    connect_to_robot,
+    disconnect_from_robot,
+    get_base_speed,
+)
 from shared_robot_io import (
     SensorError,
     add_sensor_args,
@@ -33,16 +39,49 @@ class State(Enum):
     STOPPED = 3
 
 class FollowPersonFSM:
-    def __init__(self, robot):
+    """
+    State machine that picks the closest person and drives the base to follow them.
+
+    Attributes:
+        state: The current state of the follower.
+        robot: The RobotClient that the base commands go to.
+        base_speed: The base's velocity and acceleration limits that a command of 1.0 maps to.
+        target_person_id: The key of the followed person in the people info, or None.
+        last_target_pos: The followed person's last 3D position in the base frame, or None.
+    """
+
+    def __init__(self, robot, base_speed: BaseSpeed):
+        """
+        Initialize the follower in the INITIALIZE state.
+
+        Args:
+            robot: A started RobotClient.
+            base_speed: The base's velocity and acceleration limits that a command of 1.0 maps to.
+        """
         self.state = State.INITIALIZE
         self.robot = robot
+        self.base_speed = base_speed
         self.target_person_id = None
         self.last_target_pos = None
 
     def stop(self):
         self.robot.base.set_velocity(0, 0, 0)
 
-    def update(self, people_3d_info, orig_w=None):
+    def update(self, people_3d_info: dict[str, dict], orig_w: int | None = None) -> str | None:
+        """
+        Advance the state machine with the latest detections and queue a base velocity command.
+
+        The normalized commands are scaled by base_speed, so the base never exceeds the selected motion profile.
+        The caller must call robot.push_command() to send the command.
+
+        Args:
+            people_3d_info: Detected people keyed by "<camera>_<id>", each with 'median_3d', 'closest_median_dist',
+                'u_proj' and optionally 'orig_w'.
+            orig_w: The image width in pixels, used when a person's info has no 'orig_w'.
+
+        Returns:
+            The key of the followed person, or None when no one is followed.
+        """
         if self.state == State.INITIALIZE:
             if len(people_3d_info) > 0:
                 self.state = State.FIND_PERSON
@@ -132,17 +171,26 @@ class FollowPersonFSM:
             if config.DEBUG:
                 print(f"Sending command: vx={vx:.2f}, vy={vy:.2f}, vtheta={vtheta:.2f}")
                 print(f"Magnitude of the translational velocity command: {np.sqrt(vx**2 + vy**2):.2f}")
-            self.robot.base.set_velocity(float(vx) * TRANSLATION_M_S, float(vy) * TRANSLATION_M_S, float(vtheta) * ROTATION_RAD_S)
+            speed = self.base_speed
+            self.robot.base.set_velocity(float(vx) * speed.vel_xy_m, float(vy) * speed.vel_xy_m,
+                                         float(vtheta) * speed.vel_w_r, a_m=speed.accel_xy_m, a_r=speed.accel_w_r)
             
             # Return targeted state so visualization can reflect it
             return self.target_person_id
         
         return None
 
-def main():
+def main() -> None:
+    """
+    Parse the arguments, connect to the robot, and follow the closest person until interrupted.
+
+    Returns:
+        None.
+    """
     parser = argparse.ArgumentParser(
         description="Follow a person using SAM 3.1 and Omnidirectional Base. This moves the robot's base!")
     add_sensor_args(parser)
+    add_speed_arg(parser)
     parser.add_argument('--disable-rate-print', action='store_true', help='Disable printing of the receiving rate.')
     parser.add_argument('--prompt', type=str, default='people', help='Prompt for SAM 3.1 segmentation (default: people).')
     args = parser.parse_args()
@@ -157,7 +205,9 @@ def main():
         
     print(f"Connecting to {args.robot_ip or 'this robot'}...")
     robot = connect_to_robot(args.robot_ip)
-    fsm = FollowPersonFSM(robot)
+    base_speed = get_base_speed(args.speed)
+    print(f"Speed '{args.speed}': up to {base_speed.vel_xy_m:.2f} m/s and {base_speed.vel_w_r:.2f} rad/s.")
+    fsm = FollowPersonFSM(robot, base_speed)
     
     print("Initializing ReRun...")
     rr.init("Stretch Follow Person Demo", spawn=False)

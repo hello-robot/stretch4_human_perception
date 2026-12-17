@@ -167,11 +167,11 @@ EXPLODE_DURATION_S = 1.8
 # back to the INITIALIZE state to look for another hand.
 EXPLODE_WAIT_S = 3.0
 
-# The target velocity vector (in the projected gripper frame) to command during the 
-# retraction sequence. It's scaled by TRANSLATION_M_S in shared_robot_control.py.
+# The target velocity vector (in the projected gripper frame) to command during the
+# retraction sequence, as fractions of the lift's speed under the --speed motion profile.
 # The format is [vx, vy, vz].
-# Default is [-2.0, 0.0, 0.0] which commands 200% speed in reverse (away from the hand).
-EXPLODE_VELOCITY_CMD = [-3.0, 0.0, 0.0]
+# Default is [-1.0, 0.0, 0.0] which commands full speed in reverse (away from the hand).
+EXPLODE_VELOCITY_CMD = [-1.0, 0.0, 0.0]
 
 # Position (percentage) to set the gripper to during the retraction sequence.
 # Opening the gripper playfully simulates an "exploding" fist bump.
@@ -187,15 +187,3 @@ GRIPPER_SPEED = 100.0
 
 # Actuation acceleration (percentage) for the gripper joints during state transitions.
 GRIPPER_ACCEL = 100.0
-
-# Maps the user-provided `--speed` command-line argument to a maximum "stick input"
-# percentage (0.0 to 1.0). This value caps the magnitude of the translational 
-# velocity command sent to the lower-level hardware controller.
-# 
-# Note: The absolute physical speed is ultimately determined by TRANSLATION_M_S in shared_robot_control.py.
-SPEED_MAP = {
-    'low': 0.5,      # 50% of TRANSLATION_M_S
-    'medium': 1.0,   # 100% of TRANSLATION_M_S
-    'high': 2.0,     # 200% of TRANSLATION_M_S
-    'max': 3.0       # 300% of TRANSLATION_M_S
-}
