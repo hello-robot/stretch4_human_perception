@@ -52,7 +52,7 @@ def main():
     
     print("Initializing ReRun...")
     rr.init("Robot Body Prediction", spawn=False)
-    rr.spawn(memory_limit="2GiB")
+    rr.spawn(memory_limit="6GB")
 
     # Load URDF model into Pinocchio to compute forward kinematics
     urdf_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "urdfs", "calder_ik.urdf")
@@ -96,7 +96,7 @@ def main():
     blueprint = rrb.Blueprint(
         view_layout,
         rrb.BlueprintPanel(expanded=False),
-        rrb.TimePanel(play_state="following"),
+        rrb.TimePanel(),
     )
     rr.send_blueprint(blueprint)
 
