@@ -40,11 +40,11 @@ fi
 # Activate the virtual environment
 source "$VENV_DIR/bin/activate"
 
-echo "Installing stretch4_emulated_rgbd dependency..."
-if [ -d "../stretch4_emulated_rgbd" ]; then
-    python3 -m pip install -e ../stretch4_emulated_rgbd
+echo "Installing stretch4_rgbd dependency..."
+if [ -d "../stretch4_rgbd" ]; then
+    python3 -m pip install -e ../stretch4_rgbd
 else
-    echo "Warning: ../stretch4_emulated_rgbd not found. The optimized RGB-D stream will not be available unless installed manually."
+    echo "Warning: ../stretch4_rgbd not found. The optimized RGB-D stream will not be available unless installed manually."
 fi
 
 echo "Installing stretch4_human_pose_estimation and dependencies..."

@@ -282,7 +282,7 @@ def main():
                 ),
                 row_shares=[3, 1]
             ),
-            rrb.BlueprintPanel(expanded=True),
+            rrb.BlueprintPanel(),
         )
         rr.send_blueprint(blueprint)
 

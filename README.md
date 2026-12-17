@@ -200,7 +200,7 @@ python3 examples/robot_body_prediction.py --remote
 ```
 
 > [!NOTE]
-> This script natively integrates with the `stretch4_emulated_rgbd` package to provide high-performance, temporally synchronized streams. It will automatically load and apply any optimized Extrinsics calibration present for the current robot without requiring any additional command line arguments.
+> This script natively integrates with the `stretch4_rgbd` package to provide high-performance, temporally synchronized streams. It will automatically load and apply any optimized Extrinsics calibration present for the current robot without requiring any additional command line arguments.
 
 ### Moving Relative to Humans: Robot + Desktop
 
