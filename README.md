@@ -30,12 +30,11 @@ source venv/bin/activate
 Please clone and install the following dependencies in the virtual environment associated with this package:
 
 Robot and External Desktop:
-- `stretch4_flying_gripper`: https://github.com/hello-robot/stretch4_flying_gripper
-- `stretch4_compliant_gripper` : https://github.com/hello-robot/stretch4_compliant_gripper
-- `stretch4_rgbd` : https://github.com/hello-robot/stretch4_rgbd
+- `stretch4_body`: https://github.com/hello-robot/stretch4_body
 
-Robot only:
-- `stretch4_pyhesai_wrapper` : https://github.com/hello-robot/stretch4_pyhesai_wrapper
+Robot only, for the demos that move the robot:
+- `stretch4_compliant_gripper` : https://github.com/hello-robot/stretch4_compliant_gripper
+- `stretch4_flying_gripper`: https://github.com/hello-robot/stretch4_flying_gripper
 
 ### Installing this package as a dependency in another project
 
@@ -86,27 +85,17 @@ Run any demos using RTMO directly on the robot.
 
 Run any demos using SAM3 on a remote desktop. These require a high bandwidth connection between the robot and the desktop.
 
-### Key Scripts for Desktop & Robot Communication
+### Connecting to the Robot
 
-For any demos that use the external desktop computer, be sure to update the IP addresses in `stretch4_rgbd/rgbd_networking.py` and `stretch4_compliant_gripper/gripper_networking.py`. Run the following commands from the `stretch4_compliant_gripper` and `stretch4_rgbd` repositories on the robot:
+The RGB-D examples read the robot's cameras, lidars, and joint states with `stretch4_body`'s [SensorClient](https://docs.hello-robot.com/stretch4_docs/working-with-stretch/sensor_basics/streaming-synced-sensors). All they need is for `stretch_body_server` to be running on the robot.
 
-```bash
-# robot control interface
-python3 stretch4_compliant_gripper/recv_and_execute_gripper_commands.py --remote
+To run an example on the robot, leave out `--robot_ip`. To run it on a desktop, pass `--robot_ip ROBOT_IP`, and allow network access on the robot once as described in [Networking Stretch](https://docs.hello-robot.com/stretch4_docs/working-with-stretch/general_use/networking-stretch).
 
-# stream RGBD data
-python3 stretch4_rgbd/examples/send_rgbd_images_and_joint_states.py --remote
-```
+All of them take `--camera` with `left` (the default), `right`, `center`, `left_right`, or `all`.
 
 ### 2D Pose Estimation: Robot Local
 
-Terminal 1 (robot):
-```bash
-# stream RGBD data locally
-python3 stretch4_rgbd/examples/send_rgbd_images_and_joint_states.py
-```
-
-Terminal 2 (robot): choose 1 of the following scripts:
+Run one of the following on the robot:
 ```bash
 # Run with default settings (Medium model, Left camera, AUTO device)
 python3 examples/rtmo_pose_estimation.py
@@ -130,26 +119,19 @@ python3 examples/stereo_rtmo_pose_estimation.py
 
 We also provide an advanced example that uses the RGB-D camera streams to infer and visualize 3D human pose keypoints alongside the point cloud in ReRun.
 
-Terminal 1 (robot):
 ```bash
 # Run with left camera stream and visualize 3D skeletons
-python3 examples/rgbd_rtmo_pose_estimation.py --camera left --lidar left
+python3 examples/rgbd_rtmo_pose_estimation.py --camera left
 ```
 
 ### 3D RGB-D SAM 3.1 Body Segmentation (ReRun): Robot + Desktop
 
 We provide an example that uses SAM 3.1 to segment people in the RGB-D camera streams and visualize the 2D masks and 3D point clouds in ReRun.
 
-Terminal 1 (robot):
-```bash
-# stream RGBD data remotely
-python3 stretch4_rgbd/examples/send_rgbd_images_and_joint_states.py --remote
-```
-
-Terminal 2 (desktop):
+On the desktop:
 ```bash
 # Run with left camera stream and visualize SAM 3.1 segmentations
-python3 recv_and_sam3_rgbd.py --remote --tracking --prompt "people"
+python3 examples/recv_and_sam3_rgbd.py --robot_ip ROBOT_IP --tracking --prompt "people"
 ```
 
 The script on the desktop has many options for further processing the segmented humans. For example, mediapipe can be used to infer human skeleton, face, and hand keypoints by adding the following flags:
@@ -171,45 +153,31 @@ The script `recv_and_sam3_rgbd_simple.py` strips away the additional options for
 
 We also provide an example that tracks the robot's physical links using time-synchronized joint states, computing exact 3D Cartesian coordinates with Pinocchio and visualizing them against the RGB-D point cloud in ReRun.
 
-#### Example usage on the robot:
-
-Terminal 1 (robot):
 ```bash
-# stream RGBD data locally
-python3 stretch4_rgbd/examples/send_rgbd_images_and_joint_states.py
-```
-
-Terminal 2 (robot):
-```bash
-# Run to visualize the robot links and coordinate frames inside the point cloud
+# On the robot: visualize the robot links and coordinate frames inside the point cloud
 python3 examples/robot_body_prediction.py
 ```
-
-#### Example usage on the robot and desktop:
-
-Terminal 1 (robot):
 ```bash
-# stream RGBD data remotely
-python3 stretch4_rgbd/examples/send_rgbd_images_and_joint_states.py --remote
+# The same from a desktop
+python3 examples/robot_body_prediction.py --robot_ip ROBOT_IP
 ```
-
-Terminal 2 (desktop):
-```bash
-# Run to visualize the robot links and coordinate frames inside the point cloud
-python3 examples/robot_body_prediction.py --remote
-```
-
-> [!NOTE]
-> This script natively integrates with the `stretch4_rgbd` package to provide high-performance, temporally synchronized streams. It will automatically load and apply any optimized Extrinsics calibration present for the current robot without requiring any additional command line arguments.
 
 ### Moving Relative to Humans: Robot + Desktop
 
-We provide two examples of moving Stretch 4 relative to human pose estimates from SAM 3.1. Be sure to run both of the scripts in the "Key Scripts for Desktop & Robot Communication" section above on the robot, and then run one of the following on a desktop computer:
+We provide two examples of moving Stretch 4 relative to human pose estimates from SAM 3.1. Both run on a desktop and send commands to the robot.
+
+First, on the robot, start the program that carries out the commands. `WORKSTATION_IP` is the desktop's IP address:
+
+```bash
+python3 stretch4_compliant_gripper/recv_and_execute_gripper_commands.py --workstation_ip WORKSTATION_IP
+```
+
+Then run one of the following on the desktop. The desktop publishes commands on TCP port 4407, so that port must be open in its firewall.
 
 1. Follow a human around the room:
 
 ```bash
-python3 examples/follow_person_demo.py --remote
+python3 examples/follow_person_demo.py --robot_ip ROBOT_IP --workstation_ip WORKSTATION_IP
 ```
 
 The human following demonstation commands Stretch 4 to move its omnibase to follow a human around a room. **Note:** the robot will run into obstacles, but should stop when near the human.
@@ -217,7 +185,7 @@ The human following demonstation commands Stretch 4 to move its omnibase to foll
 2. Give a human a fist bump:
 
 ```bash
-python3 examples/fist_bump_demo.py --remote
+python3 examples/fist_bump_demo.py --robot_ip ROBOT_IP --workstation_ip WORKSTATION_IP
 ```
 
 The fist bump demonstration commands Stretch 4 to track a human's hand and to perform a "fist bump" motion when the user moves their hand upwards and towards the robot. In order to trigger the fist bump with the robot, the human must move their hand upwards and towards the robot. Detection of this gesture may not work consistently for different sized users; view the parameters beginning with `START_FIST_BUMP_` in `examples/fist_bump_demo_config.py` to adjust the detection thresholds.
