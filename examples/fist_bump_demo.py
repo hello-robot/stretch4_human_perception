@@ -8,7 +8,7 @@ from enum import Enum
 
 import rerun as rr
 import rerun.blueprint as rrb
-import pinocchio as pin
+from stretch4_kinematics.state import StretchJointPositions
 
 # Ensure the root directory is in sys.path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -16,18 +16,19 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from stretch4_human_pose_estimation.sam3_body_segmentation import ContinuousSAM3VideoPipeline
 from shared_perception import SegmentedObjectTracker
 from shared_rgbd import visualize_rgbd
+from shared_robot_control import ROTATION_RAD_S, TRANSLATION_M_S, connect_to_robot, disconnect_from_robot
 from shared_robot_io import (
-    SensorClient,
     SensorError,
-    add_command_args,
     add_sensor_args,
-    check_command_args,
     log_joint_states,
-    open_command_socket,
     stream_rgbd,
 )
 
 import fist_bump_demo_config as config
+
+# The link between the fingertips, which is what touches the hand.
+GRASP_CENTER = 'grasp_center_link'
+ARM_JOINTS = ('lift', 'arm', 'wrist_yaw', 'wrist_pitch', 'wrist_roll')
 
 class State(Enum):
     INITIALIZE = 0
@@ -37,10 +38,21 @@ class State(Enum):
     EXPLODE = 4
     STOPPED = 5
 
+def grasp_center_in_base(flying_gripper, joint_states):
+    """Position and rotation matrix of the grasp center, relative to `base_link` like the points of the RGB-D frames.
+    The rotation's columns are forward, left and up as seen from the gripper."""
+    q = StretchJointPositions(**{joint: joint_states[joint]['pos'] for joint in ARM_JOINTS})
+    base_link = flying_gripper.get_pose(tool_frame='base_link', joint_positions=q)
+    grasp_center = np.linalg.inv(base_link) @ flying_gripper.get_pose(tool_frame=GRASP_CENTER, joint_positions=q)
+    return grasp_center[:3, 3], grasp_center[:3, :3]
+
 class FistBumpFSM:
-    def __init__(self, cmd_socket, max_speed):
+    def __init__(self, robot, max_speed):
         self.state = State.INITIALIZE
-        self.cmd_socket = cmd_socket
+        self.robot = robot
+        self.flying_gripper = robot.end_of_arm.gripper.flying_gripper
+        self.init_sent_at = None
+        self.gripper_target = None
         self.target_hand_id = None
         self.retract_start_time = 0.0
         self.fist_bump_start_time = 0.0
@@ -54,64 +66,37 @@ class FistBumpFSM:
         # Gesture tracking
         self.ema_hand_height = None
 
-    def send_zero_command(self):
-        cmd = {
-            'control_mode': 3,
-            'joint_velocity_commands': {
-                'base_x': 0.0,
-                'base_y': 0.0,
-                'base_theta': 0.0
-            }
-        }
-        self.cmd_socket.send_pyobj(cmd)
+    def stop(self):
+        self.flying_gripper.stop()
 
-    def send_velocity_command(self, j_cmds):
-        cmd = {
-            'control_mode': 3,
-            'joint_velocity_commands': j_cmds
-        }
-        self.cmd_socket.send_pyobj(cmd)
+    def send_initialize_command(self):
+        speed_m, speed_r = config.INIT_SPEED_M_S, config.INIT_SPEED_RAD_S
+        self.robot.lift.move_to(config.INIT_TARGET_LIFT_M, speed_m)
+        self.robot.arm.move_to(config.INIT_TARGET_ARM_M, speed_m)
+        self.robot.end_of_arm.move_to('wrist_yaw', np.radians(config.INIT_TARGET_WRIST_YAW_DEG), speed_r)
+        self.robot.end_of_arm.move_to('wrist_pitch', np.radians(config.INIT_TARGET_WRIST_PITCH_DEG), speed_r)
+        self.robot.end_of_arm.move_to('wrist_roll', np.radians(config.INIT_TARGET_WRIST_ROLL_DEG), speed_r)
 
-    def send_velocity_and_grip_command(self, j_cmds, grip_pct):
-        cmd = {
-            'control_mode': 3,
-            'joint_velocity_commands': j_cmds,
-            'grip': {
-                'pos_pct': grip_pct,
-                'speed': config.GRIPPER_SPEED,
-                'accel': config.GRIPPER_ACCEL
-            }
-        }
-        self.cmd_socket.send_pyobj(cmd)
-        
+    def send_gripper_command(self, pos_pct):
+        if pos_pct != self.gripper_target and 'stretch_gripper' in self.robot.end_of_arm.joints:
+            self.robot.end_of_arm.move_to('stretch_gripper', pos_pct, config.GRIPPER_SPEED, config.GRIPPER_ACCEL)
+            self.gripper_target = pos_pct
+
     def send_explode_command(self):
-        cmd = {
-            'control_mode': 1,
-            'v_desired': config.EXPLODE_VELOCITY_CMD,
-            'rot_change': [0.0, 0.0, 0.0],
-            'grip': {
-                'pos_pct': config.GRIPPER_OPEN_POS_PCT,
-                'speed': config.GRIPPER_SPEED,
-                'accel': config.GRIPPER_ACCEL
-            }
-        }
-        self.cmd_socket.send_pyobj(cmd)
+        self.send_reach_command(*config.EXPLODE_VELOCITY_CMD)
+        self.send_gripper_command(config.GRIPPER_OPEN_POS_PCT)
 
     def send_reach_command(self, vx, vy, vz):
-        cmd = {
-            'control_mode': 4,
-            'v_desired': [float(vx), float(vy), float(vz)]
-        }
-        print(f"Sending Mode 4 reach command: {cmd}")
-        self.cmd_socket.send_pyobj(cmd)
+        """Moves the gripper forward, left and up as seen from the gripper, but level with the floor. It keeps its
+        orientation, and the base only rotates."""
+        self.flying_gripper.set_velocity(np.array([vx, vy, vz]) * TRANSLATION_M_S, frame='level',
+                                               tool_frame=GRASP_CENTER, allow_base_translation=False)
 
     def update(self, hands_3d_info, grasp_center_pos, grasp_center_rot, joint_state):
         if self.state == State.INITIALIZE:
             if joint_state is None:
                 return None
                 
-            # Removed standalone send_close_gripper_command() to prevent ZMQ dropping messages
-            
             # Targets: Lift = 0.80m, Arm = 0.01m, Wrist Pitch = 0 deg, Wrist Roll = 0 deg, Wrist Yaw = 45 deg
             target_lift = config.INIT_TARGET_LIFT_M
             target_arm = config.INIT_TARGET_ARM_M
@@ -139,18 +124,15 @@ class FistBumpFSM:
                 abs(err_roll) < np.radians(config.INIT_TOLERANCE_DEG)):
                 
                 print("INITIALIZE complete. Transitioning to FIND_HAND.")
-                self.send_zero_command()
+                self.init_sent_at = None
                 self.state = State.FIND_HAND
             else:
-                kp = config.PROPORTIONAL_GAIN_INIT
-                j_cmds = {
-                    'lift': kp * err_lift,
-                    'arm': kp * err_arm,
-                    'wrist_yaw': kp * err_yaw,
-                    'wrist_pitch': -kp * err_pitch, # FIX FOR FUTURE ROBOTS
-                    'wrist_roll': -kp * err_roll # FIX FOR FUTURE ROBOTS
-                }
-                self.send_velocity_and_grip_command(j_cmds, config.GRIPPER_CLOSE_POS_PCT)
+                # The joints go there by themselves. This is repeated in case something stopped them on the way.
+                if self.init_sent_at is None or time.time() - self.init_sent_at > config.INIT_RESEND_S:
+                    self.send_initialize_command()
+                    self.send_gripper_command(config.GRIPPER_CLOSE_POS_PCT)
+                    self.init_sent_at = time.time()
+                return None
                 
         if self.state == State.FIND_HAND:
             if grasp_center_pos is None:
@@ -174,7 +156,7 @@ class FistBumpFSM:
         if self.state == State.GET_READY_TO_FIST_BUMP:
             if self.target_hand_id not in hands_3d_info or grasp_center_pos is None:
                 print("Target hand lost! Re-evaluating...")
-                self.send_zero_command()
+                self.stop()
                 self.state = State.FIND_HAND
                 return None
                 
@@ -232,30 +214,27 @@ class FistBumpFSM:
             else:
                 kp_lift = config.PROPORTIONAL_GAIN_TRACKING_LIFT
                 kp_base = config.PROPORTIONAL_GAIN_TRACKING_BASE
-                v_lift = -kp_lift * error_z # Negated to fix tracking direction
-                v_theta = -kp_base * error_y # Negated to fix tracking direction
+                v_lift = kp_lift * error_z
+                v_theta = kp_base * error_y
                 
                 # Cap speeds for safety
                 v_lift = max(-self.max_speed, min(self.max_speed, v_lift))
                 v_theta = max(-self.max_speed, min(self.max_speed, v_theta))
                 
-                j_cmds = {
-                    'lift': v_lift,
-                    'base_theta': v_theta
-                }
-                self.send_velocity_command(j_cmds)
+                self.robot.lift.set_velocity(v_lift * TRANSLATION_M_S)
+                self.robot.base.set_velocity(0, 0, v_theta * ROTATION_RAD_S)
                 return self.target_hand_id
                 
         if self.state == State.FIST_BUMP:
             if time.time() - self.fist_bump_start_time > config.FIST_BUMP_TIMEOUT_S:
                 print("Fist bump timed out. Returning to INITIALIZE.")
-                self.send_zero_command()
+                self.stop()
                 self.state = State.INITIALIZE
                 return None
                 
             if self.target_hand_id not in hands_3d_info or grasp_center_pos is None:
                 print("Target hand lost! Re-evaluating...")
-                self.send_zero_command()
+                self.stop()
                 self.state = State.FIND_HAND
                 return None
                 
@@ -271,7 +250,7 @@ class FistBumpFSM:
                 self.send_explode_command()
                 return self.target_hand_id
                 
-            # Mode 4 Translation in Projected Gripper Frame
+            # Move in a straight line, along axes that are level with the floor
             yaw = np.arctan2(grasp_center_rot[1, 0], grasp_center_rot[0, 0])
             R_proj = np.array([
                 [np.cos(yaw), np.sin(yaw), 0],
@@ -299,24 +278,22 @@ class FistBumpFSM:
             if time_in_explode >= (config.EXPLODE_DURATION_S + config.EXPLODE_WAIT_S):
                 print("Explode and wait complete. Returning to INITIALIZE.")
                 self.state = State.INITIALIZE
-                self.send_zero_command()
+                self.stop()
             elif time_in_explode >= config.EXPLODE_DURATION_S:
                 # Still in EXPLODE but waiting
-                self.send_zero_command()
+                self.stop()
             else:
                 self.send_explode_command()
                 
         return self.target_hand_id
 
 def main():
-    parser = argparse.ArgumentParser(description="Fist bump demo using SAM 3.1 and Control Mode 4.")
+    parser = argparse.ArgumentParser(description="Fist bump demo using SAM 3.1. This moves the robot!")
     add_sensor_args(parser)
-    add_command_args(parser)
     parser.add_argument('--disable-rate-print', action='store_true', help='Disable printing of the receiving rate.')
     parser.add_argument('--prompt', type=str, default=config.DEFAULT_PROMPT, help=f'Prompt for SAM 3.1 segmentation (default: {config.DEFAULT_PROMPT}).')
     parser.add_argument('--speed', type=str, choices=list(config.SPEED_MAP.keys()), default='low', help='Speeds of the joints')
     args = parser.parse_args()
-    check_command_args(parser, args)
     
     print(f"Initializing SAM 3.1 Pipeline (Tracking: True, Prompt: {args.prompt})...")
     try:
@@ -326,11 +303,17 @@ def main():
         print(f"Error initializing SAM 3.1 pipeline: {e}")
         return
         
-    pub_socket = open_command_socket(args.workstation_ip)
-    sensors = SensorClient(ip_address=args.robot_ip)
-    
-    # The max_speed represents the max 'stick' input percentage sent to the hardware receiver
-    fsm = FistBumpFSM(pub_socket, max_speed=config.SPEED_MAP[args.speed])
+    print(f"Connecting to {args.robot_ip or 'this robot'}...")
+    robot = connect_to_robot(args.robot_ip)
+    if not robot.is_homed():
+        robot.stop()
+        print("Error: the robot is not homed. Run stretch_robot_home on it first.")
+        return
+    flying_gripper = robot.end_of_arm.gripper.flying_gripper
+    flying_gripper.set_motion_profile('fast')  # The limits of the joints. --speed sets how fast the gripper goes.
+
+    # The max_speed represents the maximum multiple of shared_robot_control's TRANSLATION_M_S to move the gripper at
+    fsm = FistBumpFSM(robot, max_speed=config.SPEED_MAP[args.speed])
     
     print("Initializing ReRun...")
     rr.init("Stretch Fist Bump Demo", spawn=False)
@@ -366,21 +349,13 @@ def main():
     )
     rr.send_blueprint(blueprint)
 
-    # Load URDF model into Pinocchio to compute forward kinematics
-    urdf_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "urdfs", "calder_ik.urdf")
-    model = pin.buildModelFromUrdf(urdf_path)
-    data = model.createData()
-    q = pin.neutral(model) # Initialize the joint configuration vector to neutral
-    
-    grasp_center_frame_id = model.getFrameId("link_grasp_center") if model.existFrame("link_grasp_center") else None
-
     print("Receiving stream... Press 'Ctrl+C' to exit.")
     
     last_print_time = time.time()
     frames_received = 0
     
     try:
-        for frames, joint_states in stream_rgbd(sensors, args.camera):
+        for frames, joint_states in stream_rgbd(robot.sensors, args.camera):
             frames_received += 1
             
             grasp_center_pos = None
@@ -389,24 +364,8 @@ def main():
             # Log Joint States and calculate kinematics
             log_joint_states(joint_states)
             
-            # Update kinematics
-            def update_joint(joint_name, val):
-                if model.existJointName(joint_name):
-                    idx = model.joints[model.getJointId(joint_name)].idx_q
-                    q[idx] = val
-            
-            update_joint("joint_lift", joint_states['lift']['pos'])
-            update_joint("joint_arm_l0", joint_states['arm']['pos'])
-            update_joint("joint_wrist_yaw", joint_states['wrist_yaw']['pos'])
-            update_joint("joint_wrist_pitch", -joint_states['wrist_pitch']['pos'])
-            update_joint("joint_wrist_roll", -joint_states['wrist_roll']['pos'])
-            
-            pin.forwardKinematics(model, data, q)
-            pin.updateFramePlacements(model, data)
-            
-            if grasp_center_frame_id is not None:
-                grasp_center_pos = data.oMf[grasp_center_frame_id].translation
-                grasp_center_rot = data.oMf[grasp_center_frame_id].rotation
+            if all(joint in joint_states for joint in ARM_JOINTS):
+                grasp_center_pos, grasp_center_rot = grasp_center_in_base(flying_gripper, joint_states)
                 rotation = grasp_center_rot
                 
                 rr.log("BodyPredictions/link_grasp_center", rr.Points3D([grasp_center_pos], colors=[[255, 255, 0]], radii=[config.GRASP_CENTER_SPHERE_RADIUS_M]))
@@ -465,7 +424,9 @@ def main():
                     all_hands_3d_info[f"{c_name}_{hid}"] = info
             
             # --- FSM Update ---
+            robot.pull_status()  # For the flying gripper
             target_id_str = fsm.update(all_hands_3d_info, grasp_center_pos, grasp_center_rot, joint_states)
+            robot.push_command()
             
             if target_id_str is not None:
                 try:
@@ -489,8 +450,8 @@ def main():
     except SensorError as e:
         print(f"Stopping the robot, because its sensors are not available: {e}")
     finally:
-        fsm.send_zero_command()
-        sensors.stop()
+        fsm.stop()
+        disconnect_from_robot(robot)
         print("\nStopped.")
 
 if __name__ == "__main__":

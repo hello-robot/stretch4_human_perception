@@ -18,14 +18,11 @@ import follow_person_demo_config as config
 
 from shared_perception import SegmentedObjectTracker
 from shared_rgbd import visualize_rgbd
+from shared_robot_control import ROTATION_RAD_S, TRANSLATION_M_S, connect_to_robot, disconnect_from_robot
 from shared_robot_io import (
-    SensorClient,
     SensorError,
-    add_command_args,
     add_sensor_args,
-    check_command_args,
     log_joint_states,
-    open_command_socket,
     stream_rgbd,
 )
 
@@ -36,33 +33,14 @@ class State(Enum):
     STOPPED = 3
 
 class FollowPersonFSM:
-    def __init__(self, cmd_socket):
+    def __init__(self, robot):
         self.state = State.INITIALIZE
-        self.cmd_socket = cmd_socket
+        self.robot = robot
         self.target_person_id = None
         self.last_target_pos = None
 
-    def send_zero_command(self):
-        cmd = {
-            'control_mode': 3,
-            'joint_velocity_commands': {
-                'base_x': 0.0,
-                'base_y': 0.0,
-                'base_theta': 0.0
-            }
-        }
-        self.cmd_socket.send_pyobj(cmd)
-
-    def send_velocity_command(self, vx, vy, vtheta):
-        cmd = {
-            'control_mode': 3,
-            'joint_velocity_commands': {
-                'base_x': float(vx),
-                'base_y': float(vy),
-                'base_theta': float(vtheta)
-            }
-        }
-        self.cmd_socket.send_pyobj(cmd)
+    def stop(self):
+        self.robot.base.set_velocity(0, 0, 0)
 
     def update(self, people_3d_info, orig_w=None):
         if self.state == State.INITIALIZE:
@@ -86,7 +64,7 @@ class FollowPersonFSM:
         if self.state in [State.FOLLOW_PERSON, State.STOPPED]:
             if self.target_person_id not in people_3d_info:
                 print("Target person lost! Re-evaluating...")
-                self.send_zero_command()
+                self.stop()
                 self.state = State.FIND_PERSON
                 return
                 
@@ -154,7 +132,7 @@ class FollowPersonFSM:
             if config.DEBUG:
                 print(f"Sending command: vx={vx:.2f}, vy={vy:.2f}, vtheta={vtheta:.2f}")
                 print(f"Magnitude of the translational velocity command: {np.sqrt(vx**2 + vy**2):.2f}")
-            self.send_velocity_command(vx, vy, vtheta)
+            self.robot.base.set_velocity(float(vx) * TRANSLATION_M_S, float(vy) * TRANSLATION_M_S, float(vtheta) * ROTATION_RAD_S)
             
             # Return targeted state so visualization can reflect it
             return self.target_person_id
@@ -162,13 +140,12 @@ class FollowPersonFSM:
         return None
 
 def main():
-    parser = argparse.ArgumentParser(description="Follow a person using SAM 3.1 and Omnidirectional Base.")
+    parser = argparse.ArgumentParser(
+        description="Follow a person using SAM 3.1 and Omnidirectional Base. This moves the robot's base!")
     add_sensor_args(parser)
-    add_command_args(parser)
     parser.add_argument('--disable-rate-print', action='store_true', help='Disable printing of the receiving rate.')
     parser.add_argument('--prompt', type=str, default='people', help='Prompt for SAM 3.1 segmentation (default: people).')
     args = parser.parse_args()
-    check_command_args(parser, args)
     
     print(f"Initializing SAM 3.1 Pipeline (Tracking: True, Prompt: {args.prompt})...")
     try:
@@ -178,10 +155,9 @@ def main():
         print(f"Error initializing SAM 3.1 pipeline: {e}")
         return
         
-    pub_socket = open_command_socket(args.workstation_ip)
-    sensors = SensorClient(ip_address=args.robot_ip)
-
-    fsm = FollowPersonFSM(pub_socket)
+    print(f"Connecting to {args.robot_ip or 'this robot'}...")
+    robot = connect_to_robot(args.robot_ip)
+    fsm = FollowPersonFSM(robot)
     
     print("Initializing ReRun...")
     rr.init("Stretch Follow Person Demo", spawn=False)
@@ -223,7 +199,7 @@ def main():
     frames_received = 0
     
     try:
-        for frames, joint_states in stream_rgbd(sensors, args.camera):
+        for frames, joint_states in stream_rgbd(robot.sensors, args.camera):
             frames_received += 1
             log_joint_states(joint_states)
             
@@ -239,6 +215,7 @@ def main():
             
             # --- FSM Update ---
             target_id_str = fsm.update(all_people_3d_info)
+            robot.push_command()
             
             if target_id_str is not None:
                 try:
@@ -262,8 +239,8 @@ def main():
     except SensorError as e:
         print(f"Stopping the robot, because its sensors are not available: {e}")
     finally:
-        fsm.send_zero_command()
-        sensors.stop()
+        fsm.stop()
+        disconnect_from_robot(robot)
         print("\nStopped.")
 
 if __name__ == "__main__":

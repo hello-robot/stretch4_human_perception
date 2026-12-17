@@ -32,10 +32,6 @@ Please clone and install the following dependencies in the virtual environment a
 Robot and External Desktop:
 - `stretch4_body`: https://github.com/hello-robot/stretch4_body
 
-Robot only, for the demos that move the robot:
-- `stretch4_compliant_gripper` : https://github.com/hello-robot/stretch4_compliant_gripper
-- `stretch4_flying_gripper`: https://github.com/hello-robot/stretch4_flying_gripper
-
 ### Installing this package as a dependency in another project
 
 When adding this repository as a depdendency in another package, we added console scripts (such as `install_dependencies.sh` and `setup_models.py`) that install as part of pip installing this repository that you can run from your project's python environment.
@@ -164,28 +160,45 @@ python3 examples/robot_body_prediction.py --robot_ip ROBOT_IP
 
 ### Moving Relative to Humans: Robot + Desktop
 
-We provide two examples of moving Stretch 4 relative to human pose estimates from SAM 3.1. Both run on a desktop and send commands to the robot.
+We provide two examples of moving Stretch 4 relative to human pose estimates from SAM 3.1. Both run on a desktop, and move the robot with `stretch4_body`'s `RobotClient`. Nothing but `stretch_body_server` has to run on the robot.
 
-First, on the robot, start the program that carries out the commands. `WORKSTATION_IP` is the desktop's IP address:
+> [!WARNING]
+> These move the robot near people, and it does not avoid obstacles. Keep the runstop within reach. You can also take over at any time with the robot's gamepad, if `stretch_gamepad_teleop` is running.
+
+#### Moving the robot from a desktop
+
+Do this once for each robot:
+
+1. Allow network access to the robot, as described in [Networking Stretch](https://docs.hello-robot.com/stretch4_docs/working-with-stretch/general_use/networking-stretch).
+2. Copy the robot's parameter files to the desktop. Replace `USER@ROBOT_IP` with your user and the address of the robot, and `stretch-se4-XXXX` with the robot's ID, which is the value of `HELLO_FLEET_ID` on the robot:
+
+    ```bash
+    mkdir -p ~/stretch_user/stretch-se4-XXXX
+    scp "USER@ROBOT_IP:stretch_user/stretch-se4-XXXX/stretch_*_params.yaml" ~/stretch_user/stretch-se4-XXXX/
+    ```
+
+    Copy them again after changing the robot's tool.
+3. In the terminal that will run the example, choose which robot to use:
+
+    ```bash
+    export HELLO_FLEET_PATH=~/stretch_user
+    export HELLO_FLEET_ID=stretch-se4-XXXX
+    ```
+
+Home the robot with `stretch_robot_home` before running an example.
+
+#### Follow a human around the room
 
 ```bash
-python3 stretch4_compliant_gripper/recv_and_execute_gripper_commands.py --workstation_ip WORKSTATION_IP
+python3 examples/follow_person_demo.py --robot_ip ROBOT_IP
 ```
 
-Then run one of the following on the desktop. The desktop publishes commands on TCP port 4407, so that port must be open in its firewall.
+The robot drives its omnibase toward whoever is closest when it first sees someone, and stops when it is near them. If it loses sight of that person, it stops, and then follows whoever is closest when it next sees someone.
 
-1. Follow a human around the room:
-
-```bash
-python3 examples/follow_person_demo.py --robot_ip ROBOT_IP --workstation_ip WORKSTATION_IP
-```
-
-The human following demonstation commands Stretch 4 to move its omnibase to follow a human around a room. **Note:** the robot will run into obstacles, but should stop when near the human.
-
-2. Give a human a fist bump:
+#### Give a human a fist bump
 
 ```bash
-python3 examples/fist_bump_demo.py --robot_ip ROBOT_IP --workstation_ip WORKSTATION_IP
+python3 examples/fist_bump_demo.py --robot_ip ROBOT_IP
 ```
 
 The fist bump demonstration commands Stretch 4 to track a human's hand and to perform a "fist bump" motion when the user moves their hand upwards and towards the robot. In order to trigger the fist bump with the robot, the human must move their hand upwards and towards the robot. Detection of this gesture may not work consistently for different sized users; view the parameters beginning with `START_FIST_BUMP_` in `examples/fist_bump_demo_config.py` to adjust the detection thresholds.
