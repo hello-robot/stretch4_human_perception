@@ -35,8 +35,6 @@ from shared_robot_io import (
 
 import fist_bump_demo_config as config
 
-# The link between the fingertips, which is what touches the hand.
-GRASP_CENTER = 'grasp_center_link'
 ARM_JOINTS = ('lift', 'arm', 'wrist_yaw', 'wrist_pitch', 'wrist_roll')
 
 class State(Enum):
@@ -47,12 +45,12 @@ class State(Enum):
     EXPLODE = 4
     STOPPED = 5
 
-def grasp_center_in_base(flying_gripper, joint_states):
+def grasp_center_in_base(task_control, joint_states):
     """Position and rotation matrix of the grasp center, relative to `base_link` like the points of the RGB-D frames.
     The rotation's columns are forward, left and up as seen from the gripper."""
     q = StretchJointPositions(**{joint: joint_states[joint]['pos'] for joint in ARM_JOINTS})
-    base_link = flying_gripper.get_pose(tool_frame='base_link', joint_positions=q)
-    grasp_center = np.linalg.inv(base_link) @ flying_gripper.get_pose(tool_frame=GRASP_CENTER, joint_positions=q)
+    base_link = task_control.get_pose(tool_frame='base_link', joint_positions=q)
+    grasp_center = np.linalg.inv(base_link) @ task_control.get_pose(joint_positions=q)
     return grasp_center[:3, 3], grasp_center[:3, :3]
 
 class FistBumpFSM:
@@ -65,7 +63,8 @@ class FistBumpFSM:
     Attributes:
         state: The current state of the demo.
         robot: The RobotClient that the commands go to.
-        flying_gripper: The robot's FlyingGripper, which moves the grasp center in Cartesian space.
+        task_control: robot.end_of_arm.gripper.task_control, which moves the grasp center (the point between the
+            fingertips, which is what touches the hand) in Cartesian space.
         base_speed: The base's limits that a rotation command of 1.0 maps to.
         lift_speed: The lift's limits that a lift or reach command of 1.0 maps to.
         init_sent_at: When the INITIALIZE pose was last commanded, or None.
@@ -90,7 +89,7 @@ class FistBumpFSM:
         """
         self.state = State.INITIALIZE
         self.robot = robot
-        self.flying_gripper = robot.end_of_arm.gripper.flying_gripper
+        self.task_control = robot.end_of_arm.gripper.task_control
         self.base_speed = base_speed
         self.lift_speed = lift_speed
         self.init_sent_at = None
@@ -108,7 +107,7 @@ class FistBumpFSM:
         self.ema_hand_height = None
 
     def stop(self):
-        self.flying_gripper.stop()
+        self.task_control.stop()
 
     def send_initialize_command(self):
         speed_m, speed_r = config.INIT_SPEED_M_S, config.INIT_SPEED_RAD_S
@@ -142,8 +141,8 @@ class FistBumpFSM:
         Returns:
             None.
         """
-        self.flying_gripper.set_velocity(np.array([vx, vy, vz]) * self.lift_speed.vel_m, frame='level',
-                                         tool_frame=GRASP_CENTER, allow_base_translation=False)
+        self.task_control.set_velocity(np.array([vx, vy, vz]) * self.lift_speed.vel_m, frame='level',
+                                       allow_base_translation=False)
 
     def update(self, hands_3d_info: dict[str, dict], grasp_center_pos: np.ndarray | None,
                grasp_center_rot: np.ndarray | None, joint_state: dict | None) -> str | None:
@@ -384,9 +383,9 @@ def main() -> None:
         robot.stop()
         print("Error: the robot is not homed. Run stretch_robot_home on it first.")
         return
-    flying_gripper = robot.end_of_arm.gripper.flying_gripper
+    task_control = robot.end_of_arm.gripper.task_control
     # The joints' limits follow --speed, so that they do not slow the reach below the lift's speed.
-    flying_gripper.set_motion_profile(get_motion_profile_name(args.speed))
+    task_control.set_motion_profile(get_motion_profile_name(args.speed))
     base_speed = get_base_speed(args.speed)
     lift_speed = get_lift_speed(args.speed)
     print(f"Speed '{args.speed}': lift and reach up to {lift_speed.vel_m:.2f} m/s, "
@@ -443,7 +442,7 @@ def main() -> None:
             log_joint_states(joint_states)
             
             if all(joint in joint_states for joint in ARM_JOINTS):
-                grasp_center_pos, grasp_center_rot = grasp_center_in_base(flying_gripper, joint_states)
+                grasp_center_pos, grasp_center_rot = grasp_center_in_base(task_control, joint_states)
                 rotation = grasp_center_rot
                 
                 rr.log("BodyPredictions/link_grasp_center", rr.Points3D([grasp_center_pos], colors=[[255, 255, 0]], radii=[config.GRASP_CENTER_SPHERE_RADIUS_M]))
