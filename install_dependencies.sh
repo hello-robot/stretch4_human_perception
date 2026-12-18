@@ -40,11 +40,11 @@ fi
 # Activate the virtual environment
 source "$VENV_DIR/bin/activate"
 
-echo "Installing stretch4_rgbd dependency..."
-if [ -d "../stretch4_rgbd" ]; then
-    python3 -m pip install -e ../stretch4_rgbd
+echo "Installing stretch4_body dependency..."
+if [ -d "../stretch4_body" ]; then
+    python3 -m pip install -e ../stretch4_body
 else
-    echo "Warning: ../stretch4_rgbd not found. The optimized RGB-D stream will not be available unless installed manually."
+    python3 -m pip install hello-robot-stretch4-body
 fi
 
 echo "Installing stretch4_human_pose_estimation and dependencies..."

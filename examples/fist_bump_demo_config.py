@@ -67,8 +67,12 @@ INIT_TARGET_WRIST_ROLL_DEG = 0.0        # degrees
 INIT_TOLERANCE_DEG = 2.0  # degrees
 INIT_TOLERANCE_M = 0.01    # meters (10 mm)
 
-# Proportional gain for Joint-Space velocity control during INITIALIZE state.
-PROPORTIONAL_GAIN_INIT = 2.0
+# How fast the joints move to the starting pose.
+INIT_SPEED_M_S = 0.1     # lift and arm, in meters per second
+INIT_SPEED_RAD_S = 0.5   # wrist joints, in radians per second
+
+# The starting pose is commanded again if it is not reached after this many seconds.
+INIT_RESEND_S = 10.0
 
 # Position (percentage) to set the gripper to during the initialization and 
 # reaching phases. 0.0 is fully closed, 100.0 is fully open.
@@ -129,7 +133,7 @@ HAND_HEIGHT_EMA_ALPHA = 0.05
 
 # ==============================================================================
 # STATE: FIST_BUMP
-# Description: The robot uses Control Mode #4 to linearly translate the gripper
+# Description: The robot moves the base rotation, lift, arm and wrist together to linearly translate the gripper
 # toward the hand while keeping its orientation fixed.
 # ==============================================================================
 
@@ -163,11 +167,11 @@ EXPLODE_DURATION_S = 1.8
 # back to the INITIALIZE state to look for another hand.
 EXPLODE_WAIT_S = 3.0
 
-# The target velocity vector (in the projected gripper frame) to command during the 
-# retraction sequence. It's scaled by the receiver's max velocity limit.
+# The target velocity vector (in the projected gripper frame) to command during the
+# retraction sequence, as fractions of the lift's speed under the --speed motion profile.
 # The format is [vx, vy, vz].
-# Default is [-2.0, 0.0, 0.0] which commands 200% speed in reverse (away from the hand).
-EXPLODE_VELOCITY_CMD = [-3.0, 0.0, 0.0]
+# Default is [-1.0, 0.0, 0.0] which commands full speed in reverse (away from the hand).
+EXPLODE_VELOCITY_CMD = [-1.0, 0.0, 0.0]
 
 # Position (percentage) to set the gripper to during the retraction sequence.
 # Opening the gripper playfully simulates an "exploding" fist bump.
@@ -183,16 +187,3 @@ GRIPPER_SPEED = 100.0
 
 # Actuation acceleration (percentage) for the gripper joints during state transitions.
 GRIPPER_ACCEL = 100.0
-
-# Maps the user-provided `--speed` command-line argument to a maximum "stick input"
-# percentage (0.0 to 1.0). This value caps the magnitude of the translational 
-# velocity command sent to the lower-level hardware controller.
-# 
-# Note: The absolute physical speed is ultimately determined by the `gamepad_speed_trans`
-# limit configured in the receiver (recv_and_execute_gripper_commands.py).
-SPEED_MAP = {
-    'low': 0.5,      # 50% of maximum configured receiver speed
-    'medium': 1.0,   # 100% of maximum configured receiver speed
-    'high': 2.0,     # 200% of maximum configured receiver speed
-    'max': 3.0       # 300% of maximum configured receiver speed
-}
